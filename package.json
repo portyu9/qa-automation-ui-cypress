@@ -23,6 +23,6 @@
   },
   "license": "MIT",
   "devDependencies": {
-    "cypress": "^16.4.0"
+    "cypress": "^16.5.0"
   }
 }
