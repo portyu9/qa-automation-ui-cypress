@@ -1,3 +1,4 @@
+import { configureRecoveryPublication } from './configure-recovery-publication.mjs';
 import { Buffer } from 'node:buffer';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -654,4 +655,106 @@ test('old native leases do not instantly expire newly published recovery qualifi
   await assert.rejects(() => run(f), /qualification deadline expired/);
   f.state.prs[0].created_at = '2100-01-01T00:00:00Z';
   await assert.rejects(() => run(f), /publication timestamp is invalid/);
+});
+
+
+// Temporary publication-migration regressions; remove with the completed migration.
+function migrationFixture() {
+  const context = {
+    eventName: 'push', ref: 'refs/heads/' + config.baseBranch, sha: 'f'.repeat(40),
+    repo: { owner: config.ownerApprovalLogin, repo: 'fixture' },
+    payload: { repository: { default_branch: config.baseBranch, owner: { id: config.ownerApprovalUserId } } },
+  };
+  const state = {
+    calls: [], identity: { login: config.ownerApprovalLogin, id: config.ownerApprovalUserId },
+    policy: { default_workflow_permissions: 'read', can_approve_pull_request_reviews: false },
+    main: context.sha, failPut: false, ignorePut: false, pulls: [],
+  };
+  const github = {
+    async request(route, params) {
+      state.calls.push({ route, params });
+      if (route === 'GET /user') return { data: state.identity };
+      if (route.includes('/git/ref/')) return { data: { object: { sha: state.main } } };
+      if (route === 'GET /repos/{owner}/{repo}/actions/permissions/workflow') return { data: { ...state.policy } };
+      if (route === 'PUT /repos/{owner}/{repo}/actions/permissions/workflow') {
+        if (state.failPut) throw new Error('administration permission denied');
+        if (!state.ignorePut) state.policy = {
+          default_workflow_permissions: params.default_workflow_permissions,
+          can_approve_pull_request_reviews: params.can_approve_pull_request_reviews,
+        };
+        return { status: 204 };
+      }
+      if (route.endsWith('/dispatches')) return { status: 204 };
+      throw new Error('unexpected migration request: ' + route);
+    },
+    async paginate() { return state.pulls; },
+  };
+  return { context, state, github, config };
+}
+const migrate = (f) => configureRecoveryPublication(f);
+
+test('publication migration keeps read defaults and wakes only discovered canonical owner-repository bot PRs', async () => {
+  const f = migrationFixture();
+  const canonical = {
+    number: 19, user: { login: config.botLogin, id: config.botUserId },
+    base: { ref: config.baseBranch }, head: { repo: { full_name: config.ownerApprovalLogin + '/fixture' } },
+  };
+  f.state.pulls = [canonical, { ...canonical, number: 20, user: owner },
+    { ...canonical, number: 21, head: { repo: { full_name: 'attacker/fork' } } }];
+  const receipt = await migrate(f);
+  assert.equal(receipt.changed, true);
+  assert.deepEqual(receipt.dispatched, [19]);
+  const writes = f.state.calls.filter((call) => call.route.startsWith('PUT '));
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].params.default_workflow_permissions, 'read');
+  assert.equal(writes[0].params.can_approve_pull_request_reviews, true);
+  assert.deepEqual(f.state.calls.find((call) => call.route.endsWith('/dispatches')).params.inputs,
+    { 'pr-number': '19', 'allow-merge': 'true' });
+});
+
+test('already enabled read-default publication is idempotent without administrator mutation', async () => {
+  const f = migrationFixture();
+  f.state.policy.can_approve_pull_request_reviews = true;
+  assert.equal((await migrate(f)).changed, false);
+  assert.equal(f.state.calls.some((call) => call.route.startsWith('PUT ')), false);
+});
+
+test('publication migration refuses PR, feature, scheduled and stale-main contexts before policy writes', async () => {
+  for (const eventName of ['pull_request', 'workflow_dispatch', 'schedule']) {
+    const f = migrationFixture(); f.context.eventName = eventName;
+    await assert.rejects(() => migrate(f), /current-main push/);
+    assert.equal(f.state.calls.length, 0);
+  }
+  const f = migrationFixture(); f.context.ref = 'refs/heads/untrusted';
+  await assert.rejects(() => migrate(f), /current-main push/);
+  assert.equal(f.state.calls.length, 0);
+  const stale = migrationFixture(); stale.state.main = 'e'.repeat(40);
+  await assert.rejects(() => migrate(stale), /main advanced/);
+  assert.equal(stale.state.calls.some((call) => call.route.startsWith('PUT ')), false);
+});
+
+test('publication migration rejects wrong owner identity and disabled independent owner review', async () => {
+  const f = migrationFixture(); f.state.identity = { login: 'github-actions[bot]', id: 41898282 };
+  await assert.rejects(() => migrate(f), /independently authenticated/);
+  const ungoverned = migrationFixture(); ungoverned.config = { ...config, ownerApprovalRequired: false };
+  await assert.rejects(() => migrate(ungoverned), /current-main push/);
+  assert.equal(ungoverned.state.calls.length, 0);
+});
+
+test('publication migration fails closed on permissive/malformed defaults, administration denial and unconfirmed settings', async () => {
+  for (const policy of [
+    { default_workflow_permissions: 'write', can_approve_pull_request_reviews: false },
+    { default_workflow_permissions: 'read' },
+  ]) {
+    const f = migrationFixture(); f.state.policy = policy;
+    await assert.rejects(() => migrate(f), /unknown or write-default/);
+    assert.equal(f.state.calls.some((call) => call.route.startsWith('PUT ')), false);
+  }
+  const denied = migrationFixture(); denied.state.failPut = true;
+  await assert.rejects(() => migrate(denied), /administration permission denied/);
+  assert.equal(denied.state.calls.filter((call) => call.route.startsWith('PUT ')).length, 1);
+  assert.equal(denied.state.calls.some((call) => call.route.startsWith('POST ')), false);
+  const unconfirmed = migrationFixture(); unconfirmed.state.ignorePut = true;
+  await assert.rejects(() => migrate(unconfirmed), /did not confirm/);
+  assert.equal(unconfirmed.state.calls.some((call) => call.route.startsWith('POST ')), false);
 });
