@@ -17,6 +17,7 @@ import {
   resolveConcurrentMerge,
   isExactConcurrentMergeConflict,
   selectQualificationRun,
+  shouldSweepDependabot,
   validateActionsSemanticChange,
   validateConfig,
   validateDockerSemanticChange,
@@ -748,4 +749,14 @@ test('concurrent merge resolver fails closed on changed head and ambiguous termi
   }
   const api = { get: async () => null };
   await assert.rejects(resolveConcurrentMerge(api, 88, 'non-sha'), /bounded exact-head identity/);
+});
+
+
+test('trusted recovery workflow completions sweep signed sources instead of skipping non-bot recovery PRs', () => {
+  for (const event of ['workflow_run', 'push', 'schedule']) assert.equal(shouldSweepDependabot(event), true);
+  for (const event of ['pull_request', 'pull_request_target', 'workflow_dispatch', '', undefined]) {
+    assert.equal(shouldSweepDependabot(event), false);
+  }
+  const source = readFileSync('.github/scripts/dependency-governance.mjs', 'utf8');
+  assert.match(source, /if \(shouldSweepDependabot\(eventName\)\) \{/);
 });
