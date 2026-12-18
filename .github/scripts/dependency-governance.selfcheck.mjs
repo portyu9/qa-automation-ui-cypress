@@ -563,8 +563,10 @@ test('base-convergence reconciliation remains bounded and validates its pass cei
 
 test('privileged workflow never checks out the dependency PR head', () => {
   const workflow = readFileSync('.github/workflows/dependency-governance.yml', 'utf8');
-  assert.match(workflow, /pull_request_target:/);
+  assert.doesNotMatch(workflow, /^\s*pull_request_target:/m);
   assert.match(workflow, /workflow_run:/);
+  assert.match(workflow, /workflow_dispatch:/);
+  assert.match(workflow, /^  push:/m);
   assert.match(workflow, /schedule:/);
   assert.match(workflow, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
   assert.match(workflow, /persist-credentials: false/);
@@ -759,4 +761,14 @@ test('trusted recovery workflow completions sweep signed sources instead of skip
   }
   const source = readFileSync('.github/scripts/dependency-governance.mjs', 'utf8');
   assert.match(source, /if \(shouldSweepDependabot\(eventName\)\) \{/);
+});
+
+
+test('trusted sweeps audit durable recovery incidents even when no bot source PR remains open', () => {
+  const source = readFileSync('.github/scripts/dependency-governance.mjs', 'utf8');
+  assert.match(source, /const recoveryIncidents = await reconcileMergedActionsIncidents\(/);
+  assert.match(source, /reconciliation\.failures\.length \|\| recoveryIncidents\.failures\.length/);
+  assert.ok(source.indexOf('const recoveryIncidents = await reconcileMergedActionsIncidents(')
+    < source.indexOf('const listDependabotPulls = async'));
+  assert.doesNotMatch(source, /configureRecoveryPublication/);
 });

@@ -307,7 +307,7 @@ async function replayMissingPostMergeDispatches(api, pr, config, missing, now) {
   return { state: 'merged-awaiting-verification', retry: 'eligible-gates-dispatched', dispatched };
 }
 
-async function postMergeProof(api, pr, config, source, now, filePath = 'Dockerfile') {
+async function postMergeProof(api, pr, config, source, now, filePath = 'Dockerfile', { allowReplay = true } = {}) {
   if (pr.merged !== true || !SHA.test(pr.merge_commit_sha || '') || !pr.merged_at) fail('recovery PR is not provably merged');
   const merged = await api.get('/git/commits/' + pr.merge_commit_sha);
   if (merged?.parents?.length !== 2 || !SHA.test(pr.head?.sha || '')
@@ -351,7 +351,7 @@ async function postMergeProof(api, pr, config, source, now, filePath = 'Dockerfi
   }
   if (proof.some((item) => item.state !== 'success')) {
     if (now.getTime() - Date.parse(pr.merged_at) >= config.nativeRefreshEscalationMinutes * 4 * 60000) fail('post-merge exact-commit gates did not all succeed within deadline');
-    if (retryable.length > 0) {
+    if (retryable.length > 0 && allowReplay) {
       const retry = await replayMissingPostMergeDispatches(api, pr, config, retryable, now);
       return { ...retry, proof };
     }
@@ -584,4 +584,140 @@ export async function reportStaleRecoveryIncident(api, number, head, error, ecos
   }
   if (!Number.isSafeInteger(issue?.number)) fail('could not record the required tracked recovery incident');
   return { incident: issue.number, reason: String(error.message || error) };
+}
+
+
+/**
+ * Resolve historical Actions recovery incidents without relying on the
+ * current source PR head/state. Only the historical incident is mutated.
+ * A newer source proposal is never closed, approved, rewritten or merged.
+ */
+export async function reconcileMergedActionsIncidents({
+  api, config, helpers, allowMutations = false, now = new Date(),
+}) {
+  const actor = (value) => value?.login === 'github-actions[bot]' && value?.id === 41898282;
+  const expression = /^<!-- dependency-stale-actions-incident:v1:([1-9][0-9]*):([0-9a-f]{40}) -->$/gm;
+  const issues = await api.paginate('/issues?state=open');
+  const candidates = issues.filter((issue) => !issue.pull_request && issue.state === 'open'
+    && actor(issue.user)).flatMap((issue) => {
+    const matches = [...String(issue.body || '').matchAll(expression)];
+    return matches.length ? [{ issue, matches }] : [];
+  });
+  const results = [], failures = [];
+  for (const candidate of candidates) {
+    const { issue, matches } = candidate;
+    try {
+      if (matches.length !== 1 || !Number.isSafeInteger(issue.number) || issue.number < 1) {
+        fail('historical recovery incident identity is ambiguous');
+      }
+      const number = Number(matches[0][1]), head = matches[0][2];
+      if (!Number.isSafeInteger(number)
+        || candidates.filter((item) => item.matches.some((match) =>
+          match[1] === matches[0][1] && match[2] === head)).length !== 1) {
+        fail('duplicate or invalid historical recovery incident');
+      }
+      const name = branchName(number, head, 'github-actions');
+      const pr = await recoveryPull(api, name);
+      if (!pr || pr.merged !== true || !actor(pr.user) || !actor(pr.merged_by)
+        || pr.base?.ref !== config.baseBranch || pr.head?.ref !== name) {
+        fail('historical incident has no canonical bot-authored and bot-merged recovery');
+      }
+      const body = String(pr.body || '');
+      const markers = body.match(/^<!-- dependency-stale-actions-recovery:v1:[1-9][0-9]*:[0-9a-f]{40} -->$/gm) || [];
+      if (markers.length !== 1 || markers[0] !== sourceMarker(number, head, 'github-actions')) {
+        fail('historical recovery source marker is invalid');
+      }
+      const field = (label) => {
+        const lines = body.split('\n').filter((line) => line.startsWith(label + ': '));
+        if (lines.length !== 1) fail('historical recovery has ambiguous ' + label);
+        return lines[0].slice(label.length + 2);
+      };
+      const filePath = field('Verified recovery file');
+      if (!WORKFLOW_PATH.test(filePath) || field('Source PR') !== '#' + number
+        || field('Signed source commit') !== head) fail('historical recovery subject or path mismatch');
+      const commit = await api.get('/commits/' + head);
+      const identity = helpers.validateCanonicalDependabotCommit(commit, config);
+      if (commit?.sha !== head || identity.eligible !== true || commit.parents?.length !== 1
+        || !SHA.test(commit.parents[0]?.sha || '')) {
+        fail('historical signed source identity is unverified: ' + (identity.reasons || []).join('; '));
+      }
+      const sourceBase = commit.parents[0].sha;
+      if (field('Signed source parent') !== sourceBase) fail('historical signed source parent mismatch');
+      const metadata = helpers.validateSignedMetadata(commit, config);
+      if (metadata.eligible !== true) fail('historical signed update metadata is unverified');
+      const [original, signed, comparison, reviews] = await Promise.all([
+        readVerifiedFile(api, sourceBase, filePath), readVerifiedFile(api, head, filePath),
+        api.get('/compare/' + sourceBase + '...' + head),
+        api.paginate('/pulls/' + pr.number + '/reviews'),
+      ]);
+      if (field('Signed dependency blob') !== signed.sha
+        || comparison?.status !== 'ahead' || comparison.ahead_by !== 1
+        || comparison.files?.length !== 1 || comparison.files[0].filename !== filePath
+        || comparison.files[0].status !== 'modified' || comparison.files[0].sha !== signed.sha) {
+        fail('historical source is not the exact single-file signed update');
+      }
+      if (!reviews.some((review) => review.user?.login === config.ownerApprovalLogin
+        && review.user?.id === config.ownerApprovalUserId
+        && review.state === 'APPROVED' && review.commit_id === pr.head.sha)) {
+        fail('historical recovery lacks independent exact-head owner approval');
+      }
+      const acceptedMain = await baseSha(api, config.baseBranch);
+      const ancestry = await api.get('/compare/' + pr.merge_commit_sha + '...' + acceptedMain);
+      if (!['ahead', 'identical'].includes(ancestry?.status)
+        || ancestry.merge_base_commit?.sha !== pr.merge_commit_sha) {
+        fail('historical recovery merge is not an ancestor of accepted main');
+      }
+      const project = (sourceBaseText, signedHeadText, currentMainText) => helpers.projectSignedActionsDelta({
+        sourceBaseText, signedHeadText, currentMainText, workflowPath: filePath,
+        signedMetadata: metadata.metadata, manualReviewPaths: config.manualReviewPaths,
+      });
+      // Never replay an old commit's dispatch on a newer main, or borrow that
+      // newer main's green checks as evidence for the historical merge.
+      const proof = await postMergeProof(api, pr, config, {
+        original: original.text, signed: signed.text, project,
+      }, now, filePath, { allowReplay: false });
+      if (proof.state !== 'verified') fail('historical exact-merge workflow evidence is incomplete');
+      if ((await baseSha(api, config.baseBranch)) !== acceptedMain) {
+        results.push({ incident: issue.number, state: 'main-advanced-retry' });
+        continue;
+      }
+      const receipt = {
+        incident: issue.number, source: number, signedHead: head,
+        recovery: pr.number, merge: pr.merge_commit_sha, acceptedMain, proof: proof.proof,
+      };
+      if (!allowMutations) {
+        results.push({ ...receipt, state: 'verified-read-only' });
+        continue;
+      }
+      const fresh = await api.get('/issues/' + issue.number);
+      if (fresh.state === 'closed') {
+        results.push({ ...receipt, state: 'already-closed' });
+        continue;
+      }
+      if (fresh.state !== 'open' || fresh.pull_request || !actor(fresh.user)
+        || fresh.body !== issue.body) fail('historical incident changed during verification');
+      const receiptMarker = '<!-- dependency-recovery-incident-verified:v1:' + number + ':' + head + ':' + pr.merge_commit_sha + ' -->';
+      const comments = await api.paginate('/issues/' + issue.number + '/comments');
+      if (!comments.some((comment) => actor(comment.user)
+        && String(comment.body || '').includes(receiptMarker))) {
+        await api.post('/issues/' + issue.number + '/comments', {
+          body: [
+            receiptMarker,
+            'Autonomous historical recovery verified independently of the source PR current head/state.',
+            'Signed source: #' + number + ' at ' + head,
+            'Bot-merged recovery: #' + pr.number + ' at ' + pr.merge_commit_sha,
+            'Accepted-main descendant: ' + acceptedMain,
+            'Exact historical merge gates: ' + proof.proof.map((item) => item.gate + '=' + item.state).join(', '),
+            'Canonical signature, exact source blob/projection, independent owner approval and merge ancestry were revalidated.',
+            'Only this historical incident is closed; no current source PR or branch is modified.',
+          ].join('\n\n'),
+        });
+      }
+      await api.patch('/issues/' + issue.number, { state: 'closed', state_reason: 'completed' });
+      results.push({ ...receipt, state: 'resolved' });
+    } catch (error) {
+      failures.push({ incident: issue.number, error: String(error.message || error) });
+    }
+  }
+  return { results, failures };
 }
