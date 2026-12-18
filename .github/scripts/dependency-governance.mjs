@@ -6,7 +6,7 @@ import process from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import governanceConfig from '../dependency-governance.json' with { type: 'json' };
-import { runStaleDockerFallback, reportStaleRecoveryIncident } from './dependency-stale-fallback.mjs';
+import { runStaleDockerFallback, reportStaleRecoveryIncident, reconcileMergedActionsIncidents } from './dependency-stale-fallback.mjs';
 
 const DEP_SECTIONS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
 const PAGE_SIZE = 100;
@@ -658,6 +658,24 @@ async function getPullCommits(api, pull) {
   return api.get(`/pulls/${pull.number}/commits?per_page=100`);
 }
 
+// Commit identity can be audited after a source PR is refreshed or closed.
+// This proof alone does not authorize any PR merge or source-branch mutation.
+export function validateCanonicalDependabotCommit(commit, config) {
+  const reasons = [];
+  if (!commit) return { eligible: false, reasons: ['canonical Dependabot commit is missing'] };
+  if (commit.author?.login !== config.botLogin) reasons.push(`commit author is ${commit.author?.login || 'unknown'}, not ${config.botLogin}`);
+  if (commit.author?.id !== config.botUserId) reasons.push(`commit author numeric identity is ${commit.author?.id ?? 'unknown'}, expected ${config.botUserId}`);
+  if (commit.committer?.login !== config.trustedCommitterLogin) reasons.push(`commit was materialized by ${commit.committer?.login || 'unknown'}, expected ${config.trustedCommitterLogin}`);
+  if (commit.commit?.author?.name !== config.botLogin) reasons.push('Git commit author name does not match Dependabot');
+  if (commit.commit?.author?.email !== config.botAuthorEmail) reasons.push('Git commit author email does not match canonical Dependabot identity');
+  if (commit.commit?.committer?.name !== config.gitCommitterName || commit.commit?.committer?.email !== config.gitCommitterEmail) reasons.push('Git commit committer identity does not match GitHub signing infrastructure');
+  if (commit.commit?.verification?.verified !== true || commit.commit?.verification?.reason !== 'valid') reasons.push('Dependabot commit signature is not GitHub-verified as valid');
+  if (typeof commit.commit?.verification?.signature !== 'string' || commit.commit.verification.signature.length === 0) reasons.push('Dependabot commit has no verifiable signature material');
+  if (!String(commit.commit?.message || '').includes(config.signedOffBy)) reasons.push('Dependabot commit is missing the canonical Signed-off-by trailer');
+  if (commit.parents?.length !== 1) reasons.push('Dependabot commit must not be a merge commit');
+  return { eligible: reasons.length === 0, reasons: unique(reasons) };
+}
+
 export function validateProvenance({ pull, commits, baseSha, config, now = new Date() }) {
   const reasons = [];
   if (pull.user?.login !== config.botLogin) reasons.push(`PR author is ${pull.user?.login || 'unknown'}, not ${config.botLogin}`);
@@ -675,16 +693,7 @@ export function validateProvenance({ pull, commits, baseSha, config, now = new D
   if (commits.length !== 1 || pull.commits !== 1) reasons.push('autonomous merge requires exactly one Dependabot commit');
   const commit = commits[0];
   if (commit) {
-    if (commit.author?.login !== config.botLogin) reasons.push(`commit author is ${commit.author?.login || 'unknown'}, not ${config.botLogin}`);
-    if (commit.author?.id !== config.botUserId) reasons.push(`commit author numeric identity is ${commit.author?.id ?? 'unknown'}, expected ${config.botUserId}`);
-    if (commit.committer?.login !== config.trustedCommitterLogin) reasons.push(`commit was materialized by ${commit.committer?.login || 'unknown'}, expected ${config.trustedCommitterLogin}`);
-    if (commit.commit?.author?.name !== config.botLogin) reasons.push('Git commit author name does not match Dependabot');
-    if (commit.commit?.author?.email !== config.botAuthorEmail) reasons.push('Git commit author email does not match canonical Dependabot identity');
-    if (commit.commit?.committer?.name !== config.gitCommitterName || commit.commit?.committer?.email !== config.gitCommitterEmail) reasons.push('Git commit committer identity does not match GitHub signing infrastructure');
-    if (commit.commit?.verification?.verified !== true || commit.commit?.verification?.reason !== 'valid') reasons.push('Dependabot commit signature is not GitHub-verified as valid');
-    if (typeof commit.commit?.verification?.signature !== 'string' || commit.commit.verification.signature.length === 0) reasons.push('Dependabot commit has no verifiable signature material');
-    if (!String(commit.commit?.message || '').includes(config.signedOffBy)) reasons.push('Dependabot commit is missing the canonical Signed-off-by trailer');
-    if (commit.parents?.length !== 1) reasons.push('Dependabot commit must not be a merge commit');
+    reasons.push(...validateCanonicalDependabotCommit(commit, config).reasons);
     if (commit.parents?.[0]?.sha !== baseSha) reasons.push('PR is not rebased directly on the current base branch head');
     if (commit.sha !== pull.head?.sha) reasons.push('PR head SHA does not equal the verified Dependabot commit SHA');
   }
@@ -1269,6 +1278,12 @@ async function main() {
 
   if (shouldSweepDependabot(eventName)) {
     const ownerReadiness = await verifyScheduledOwnerReadiness({ eventName, ownerApi, config });
+    // A signed source can advance or close before post-merge callbacks arrive.
+    // Reconcile its durable recovery obligation independently of open PRs.
+    const recoveryIncidents = await reconcileMergedActionsIncidents({
+      api, config, allowMutations: allowMerge && config.automergeEnabled === true,
+      helpers: { validateCanonicalDependabotCommit, validateSignedMetadata, projectSignedActionsDelta },
+    });
     const listDependabotPulls = async () => {
       const pulls = await api.paginate('/pulls?state=open');
       return pulls.filter(
@@ -1285,9 +1300,10 @@ async function main() {
       passes: reconciliation.passes,
       failed: reconciliation.failures,
       ownerReadiness,
+      recoveryIncidents,
     }, null, 2));
-    if (reconciliation.failures.length) {
-      throw new Error(`scheduled dependency governance failed for ${reconciliation.failures.length} PR attempt(s)`);
+    if (reconciliation.failures.length || recoveryIncidents.failures.length) {
+      throw new Error(`dependency governance failed for ${reconciliation.failures.length} PR attempt(s) and ${recoveryIncidents.failures.length} recovery incident(s)`);
     }
     return;
   }

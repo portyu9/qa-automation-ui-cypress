@@ -1,11 +1,10 @@
-import { configureRecoveryPublication } from './configure-recovery-publication.mjs';
 import { Buffer } from 'node:buffer';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { recreateLease, runStaleDockerFallback, reportStaleRecoveryIncident } from './dependency-stale-fallback.mjs';
-import { projectSignedActionsDelta } from './dependency-governance.mjs';
+import { recreateLease, runStaleDockerFallback, reportStaleRecoveryIncident, reconcileMergedActionsIncidents } from './dependency-stale-fallback.mjs';
+import { projectSignedActionsDelta, validateCanonicalDependabotCommit, validateSignedMetadata } from './dependency-governance.mjs';
 
 const config = JSON.parse(readFileSync('.github/dependency-governance.json', 'utf8'));
 const head = 'b'.repeat(40), originalSha = 'a'.repeat(40), mainSha = 'd'.repeat(40);
@@ -658,103 +657,174 @@ test('old native leases do not instantly expire newly published recovery qualifi
 });
 
 
-// Temporary publication-migration regressions; remove with the completed migration.
-function migrationFixture() {
-  const context = {
-    eventName: 'push', ref: 'refs/heads/' + config.baseBranch, sha: 'f'.repeat(40),
-    repo: { owner: config.ownerApprovalLogin, repo: 'fixture' },
-    payload: { repository: { default_branch: config.baseBranch, owner: { id: config.ownerApprovalUserId } } },
-  };
-  const state = {
-    calls: [], identity: { login: config.ownerApprovalLogin, id: config.ownerApprovalUserId },
-    policy: { default_workflow_permissions: 'read', can_approve_pull_request_reviews: false },
-    main: context.sha, failPut: false, ignorePut: false, pulls: [],
-  };
-  const github = {
-    async request(route, params) {
-      state.calls.push({ route, params });
-      if (route === 'GET /user') return { data: state.identity };
-      if (route.includes('/git/ref/')) return { data: { object: { sha: state.main } } };
-      if (route === 'GET /repos/{owner}/{repo}/actions/permissions/workflow') return { data: { ...state.policy } };
-      if (route === 'PUT /repos/{owner}/{repo}/actions/permissions/workflow') {
-        if (state.failPut) throw new Error('administration permission denied');
-        if (!state.ignorePut) state.policy = {
-          default_workflow_permissions: params.default_workflow_permissions,
-          can_approve_pull_request_reviews: params.can_approve_pull_request_reviews,
-        };
-        return { status: 204 };
-      }
-      if (route.endsWith('/dispatches')) return { status: 204 };
-      throw new Error('unexpected migration request: ' + route);
+async function historicalIncidentFixture() {
+  const f = groupedFixture();
+  await run(f);
+  f.state.status = 'passed';
+  await run(f);
+  f.state.status = 'verified';
+  f.source.state = 'closed';
+  f.source.head.sha = '7'.repeat(40);
+  f.state.main = '6'.repeat(40);
+  const actor = { login: 'github-actions[bot]', id: 41898282 };
+  f.state.prs[0].merged_by = actor;
+  f.state.issues = [{
+    number: 101, state: 'open', user: actor,
+    body: '<!-- dependency-stale-actions-incident:v1:41:' + head + ' -->\n\nTracked original recovery incident.',
+  }];
+  f.state.incidentComments = [];
+  f.state.incidentPatches = [];
+  f.state.historicalCommit = {
+    sha: head, parents: [{ sha: originalSha }],
+    author: { login: config.botLogin, id: config.botUserId },
+    committer: { login: config.trustedCommitterLogin },
+    commit: {
+      author: { name: config.botLogin, email: config.botAuthorEmail },
+      committer: { name: config.gitCommitterName, email: config.gitCommitterEmail },
+      verification: { verified: true, reason: 'valid', signature: 'verified signature fixture' },
+      message: [
+        'Bump signed CodeQL pins', '', '---', 'updated-dependencies:',
+        ...groupMetadata.flatMap((item) => [
+          '- dependency-name: ' + item.name, '  dependency-version: ' + item.version,
+          '  dependency-type: direct:production', '  update-type: ' + item.updateType,
+        ]),
+        '...', '', config.signedOffBy,
+      ].join('\n'),
     },
-    async paginate() { return state.pulls; },
   };
-  return { context, state, github, config };
+  Object.assign(f.helpers, { validateCanonicalDependabotCommit, validateSignedMetadata });
+  const get = f.api.get.bind(f.api), paginate = f.api.paginate.bind(f.api);
+  const post = f.api.post.bind(f.api), patch = f.api.patch.bind(f.api);
+  f.api.get = async (path) => {
+    if (path === '/pulls/41') throw new Error('historical audit must not depend on mutable source PR');
+    if (path === '/commits/' + head) return f.state.historicalCommit;
+    if (path === '/issues/101') return f.state.issues[0];
+    if (path === '/compare/' + originalSha + '...' + head) return {
+      status: 'ahead', ahead_by: 1,
+      files: f.state.historicalFiles || [{ filename: groupPath, status: 'modified', sha: sha(groupSigned) }],
+    };
+    if (path === '/compare/' + f.state.merge + '...' + f.state.main) return {
+      status: f.state.ancestryStatus || 'ahead', merge_base_commit: { sha: f.state.merge },
+    };
+    return get(path);
+  };
+  f.api.paginate = async (path, selector) => {
+    if (path === '/issues/101/comments') return f.state.incidentComments;
+    if (path.includes('/jobs') && f.state.advanceDuringProof) f.state.main = '5'.repeat(40);
+    return paginate(path, selector);
+  };
+  f.api.post = async (path, body) => {
+    if (path === '/issues/101/comments') f.state.incidentComments.push({ user: actor, body: body.body });
+    return post(path, body);
+  };
+  f.api.patch = async (path, body) => {
+    f.state.incidentPatches.push({ path, body });
+    if (f.state.failIncidentClose) { f.state.failIncidentClose = false; throw new Error('interrupted incident close'); }
+    return patch(path, body);
+  };
+  return f;
 }
-const migrate = (f) => configureRecoveryPublication(f);
-
-test('publication migration keeps read defaults and wakes only discovered canonical owner-repository bot PRs', async () => {
-  const f = migrationFixture();
-  const canonical = {
-    number: 19, user: { login: config.botLogin, id: config.botUserId },
-    base: { ref: config.baseBranch }, head: { repo: { full_name: config.ownerApprovalLogin + '/fixture' } },
-  };
-  f.state.pulls = [canonical, { ...canonical, number: 20, user: owner },
-    { ...canonical, number: 21, head: { repo: { full_name: 'attacker/fork' } } }];
-  const receipt = await migrate(f);
-  assert.equal(receipt.changed, true);
-  assert.deepEqual(receipt.dispatched, [19]);
-  const writes = f.state.calls.filter((call) => call.route.startsWith('PUT '));
-  assert.equal(writes.length, 1);
-  assert.equal(writes[0].params.default_workflow_permissions, 'read');
-  assert.equal(writes[0].params.can_approve_pull_request_reviews, true);
-  assert.deepEqual(f.state.calls.find((call) => call.route.endsWith('/dispatches')).params.inputs,
-    { 'pr-number': '19', 'allow-merge': 'true' });
+const auditHistorical = (f, overrides = {}) => reconcileMergedActionsIncidents({
+  ...f, allowMutations: true, ...overrides,
 });
 
-test('already enabled read-default publication is idempotent without administrator mutation', async () => {
-  const f = migrationFixture();
-  f.state.policy.can_approve_pull_request_reviews = true;
-  assert.equal((await migrate(f)).changed, false);
-  assert.equal(f.state.calls.some((call) => call.route.startsWith('PUT ')), false);
-});
-
-test('publication migration refuses PR, feature, scheduled and stale-main contexts before policy writes', async () => {
-  for (const eventName of ['pull_request', 'workflow_dispatch', 'schedule']) {
-    const f = migrationFixture(); f.context.eventName = eventName;
-    await assert.rejects(() => migrate(f), /current-main push/);
-    assert.equal(f.state.calls.length, 0);
+test('historical recovery audit resolves after source head advances/closes without touching the newer source', async () => {
+  for (const sourceState of ['closed', 'open']) {
+    const f = await historicalIncidentFixture();
+    f.source.state = sourceState;
+    const result = await auditHistorical(f);
+    assert.deepEqual(result.failures, []);
+    assert.equal(result.results[0].state, 'resolved');
+    assert.equal(f.state.issues[0].state, 'closed');
+    assert.equal(f.source.state, sourceState);
+    assert.equal(f.source.head.sha, '7'.repeat(40));
+    assert.deepEqual(f.state.incidentPatches.map((item) => item.path), ['/issues/101']);
+    assert.equal(f.state.incidentComments.length, 1);
+    assert.match(f.state.incidentComments[0].body, /no current source PR or branch is modified/);
+    assert.deepEqual(await auditHistorical(f), { results: [], failures: [] });
   }
-  const f = migrationFixture(); f.context.ref = 'refs/heads/untrusted';
-  await assert.rejects(() => migrate(f), /current-main push/);
-  assert.equal(f.state.calls.length, 0);
-  const stale = migrationFixture(); stale.state.main = 'e'.repeat(40);
-  await assert.rejects(() => migrate(stale), /main advanced/);
-  assert.equal(stale.state.calls.some((call) => call.route.startsWith('PUT ')), false);
 });
 
-test('publication migration rejects wrong owner identity and disabled independent owner review', async () => {
-  const f = migrationFixture(); f.state.identity = { login: 'github-actions[bot]', id: 41898282 };
-  await assert.rejects(() => migrate(f), /independently authenticated/);
-  const ungoverned = migrationFixture(); ungoverned.config = { ...config, ownerApprovalRequired: false };
-  await assert.rejects(() => migrate(ungoverned), /current-main push/);
-  assert.equal(ungoverned.state.calls.length, 0);
+test('historical incident audit preserves dry-run semantics and ignores user-authored lookalikes', async () => {
+  const f = await historicalIncidentFixture();
+  const result = await auditHistorical(f, { allowMutations: false });
+  assert.equal(result.results[0].state, 'verified-read-only');
+  assert.equal(f.state.incidentPatches.length, 0);
+  assert.equal(f.state.incidentComments.length, 0);
+  f.state.issues[0].user = owner;
+  assert.deepEqual(await auditHistorical(f), { results: [], failures: [] });
 });
 
-test('publication migration fails closed on permissive/malformed defaults, administration denial and unconfirmed settings', async () => {
-  for (const policy of [
-    { default_workflow_permissions: 'write', can_approve_pull_request_reviews: false },
-    { default_workflow_permissions: 'read' },
+test('historical incident audit rejects invalid source signature, author and signed blob identity', async () => {
+  for (const mutate of [
+    (f) => { f.state.historicalCommit.commit.verification.verified = false; },
+    (f) => { f.state.historicalCommit.author.id = 1; },
+    (f) => { f.state.historicalCommit.commit.author.email = 'attacker@example.invalid'; },
+    (f) => { f.state.historicalCommit.commit.verification.signature = ''; },
+    (f) => { f.state.historicalFiles = [{ filename: groupPath, status: 'modified', sha: '0'.repeat(40) }]; },
+    (f) => { f.state.historicalFiles = [
+      { filename: groupPath, status: 'modified', sha: sha(groupSigned) },
+      { filename: '.github/workflows/ci.yml', status: 'modified', sha: '0'.repeat(40) },
+    ]; },
   ]) {
-    const f = migrationFixture(); f.state.policy = policy;
-    await assert.rejects(() => migrate(f), /unknown or write-default/);
-    assert.equal(f.state.calls.some((call) => call.route.startsWith('PUT ')), false);
+    const f = await historicalIncidentFixture(); mutate(f);
+    const result = await auditHistorical(f);
+    assert.equal(result.failures.length, 1);
+    assert.equal(f.state.issues[0].state, 'open');
+    assert.equal(f.state.incidentPatches.length, 0);
   }
-  const denied = migrationFixture(); denied.state.failPut = true;
-  await assert.rejects(() => migrate(denied), /administration permission denied/);
-  assert.equal(denied.state.calls.filter((call) => call.route.startsWith('PUT ')).length, 1);
-  assert.equal(denied.state.calls.some((call) => call.route.startsWith('POST ')), false);
-  const unconfirmed = migrationFixture(); unconfirmed.state.ignorePut = true;
-  await assert.rejects(() => migrate(unconfirmed), /did not confirm/);
-  assert.equal(unconfirmed.state.calls.some((call) => call.route.startsWith('POST ')), false);
+});
+
+test('historical incident audit rejects wrong recovery author, missing owner approval and detached merges', async () => {
+  for (const mutate of [
+    (f) => { f.state.prs[0].user = owner; },
+    (f) => { f.state.prs[0].merged_by = owner; },
+    (f) => { f.state.reviews = []; },
+    (f) => { f.state.reviews[0].commit_id = '4'.repeat(40); },
+    (f) => { f.state.prs[0].body = f.state.prs[0].body.replace('Signed source parent: ' + originalSha, 'Signed source parent: ' + '4'.repeat(40)); },
+    (f) => { f.state.ancestryStatus = 'diverged'; },
+    (f) => { f.state.parents.set(f.state.merge, [{ sha: mainSha }, { sha: '4'.repeat(40) }]); },
+  ]) {
+    const f = await historicalIncidentFixture(); mutate(f);
+    assert.equal((await auditHistorical(f)).failures.length, 1);
+    assert.equal(f.state.incidentPatches.length, 0);
+  }
+});
+
+test('historical incident audit never substitutes newer main checks or replays dispatches on a newer main', async () => {
+  for (const mode of ['absent', 'newer-main', 'failed-latest', 'wrong-workflow']) {
+    const f = await historicalIncidentFixture();
+    const correct = await f.api.paginate('/actions/runs?head_sha=' + f.state.merge);
+    f.state.postMergeRuns = mode === 'absent' ? []
+      : mode === 'newer-main' ? correct.map((run) => ({ ...run, head_sha: f.state.main }))
+      : mode === 'wrong-workflow' ? correct.map((run) => ({ ...run, path: '.github/workflows/forged.yml' }))
+      : [...correct, { ...correct[0], id: 100, conclusion: 'failure' }];
+    const before = f.state.apiPosts.length;
+    const result = await auditHistorical(f);
+    assert.equal(result.failures.length, 1);
+    assert.equal(f.state.incidentPatches.length, 0);
+    assert.equal(f.state.apiPosts.slice(before).some((item) => item.path.endsWith('/dispatches')), false);
+  }
+});
+
+test('historical incident audit refuses ambiguous duplicates and defers a concurrently advancing main', async () => {
+  const f = await historicalIncidentFixture();
+  f.state.issues.push({ ...f.state.issues[0], number: 102 });
+  assert.equal((await auditHistorical(f)).failures.length, 2);
+  assert.equal(f.state.incidentPatches.length, 0);
+  const race = await historicalIncidentFixture();
+  race.state.advanceDuringProof = true;
+  const result = await auditHistorical(race);
+  assert.equal(result.results[0].state, 'main-advanced-retry');
+  assert.equal(race.state.incidentPatches.length, 0);
+});
+
+test('historical incident receipt is idempotent after interruption between comment and closure', async () => {
+  const f = await historicalIncidentFixture();
+  f.state.failIncidentClose = true;
+  assert.equal((await auditHistorical(f)).failures.length, 1);
+  assert.equal(f.state.incidentComments.length, 1);
+  assert.equal(f.state.issues[0].state, 'open');
+  assert.equal((await auditHistorical(f)).results[0].state, 'resolved');
+  assert.equal(f.state.incidentComments.length, 1);
 });
