@@ -147,7 +147,7 @@ function fixture({
       if (path === '/git/refs') { state.refs.set(recoveryBranch, body.sha); return { ref: body.ref }; }
       if (path === '/pulls') {
         const pr = {
-          number: 73, state: 'open', merged: false, head: { ref: recoveryBranch, sha: state.refs.get(recoveryBranch) },
+          number: 73, state: 'open', merged: false, created_at: state.now.toISOString(), head: { ref: recoveryBranch, sha: state.refs.get(recoveryBranch) },
           base: { ref: 'main' }, user: { login: 'github-actions[bot]', id: 41898282 }, body: body.body,
           title: body.title,
         };
@@ -266,14 +266,14 @@ test('signed Actions SHA-pin projector preserves every unrelated accepted workfl
   assert.equal(result.content.split('\n').length, actionBefore.split('\n').length);
   assert.equal(projectAction({ currentMainText: actionSigned }).state, 'already-accepted');
 });
-test('signed Actions projection fails closed on control-plane paths, metadata mismatch and other mutations', () => {
-  assert.throws(() => projectAction({ workflowPath: '.github/workflows/security.yml' }), /excludes control-plane/);
-  assert.throws(() => projectAction({ workflowPath: '../Dockerfile' }), /excludes control-plane/);
+test('signed Actions projection rejects non-workflow paths, metadata mismatch and other mutations', () => {
+  assert.equal(projectAction({ workflowPath: '.github/workflows/security.yml' }).state, 'projected');
+  assert.throws(() => projectAction({ workflowPath: '../Dockerfile' }), /excludes non-workflow/);
   assert.throws(() => projectAction({ signedMetadata: [{ name: 'not-the-action', version: '7.0.1', updateType: 'version-update:semver-patch' }] }), /action identity/);
-  assert.throws(() => projectAction({ signedMetadata: [...actionMetadata, ...actionMetadata] }), /exactly one/);
-  assert.throws(() => projectAction({ signedHeadText: actionSigned.replace('echo original', 'echo injected') }), /exactly one signed SHA pin/);
+  assert.throws(() => projectAction({ signedMetadata: [...actionMetadata, ...actionMetadata] }), /unique signed/);
+  assert.throws(() => projectAction({ signedHeadText: actionSigned.replace('echo original', 'echo injected') }), /exact pinned-action/);
   assert.throws(() => projectAction({ signedHeadText: actionSigned.replace('actions/checkout@', 'actions/setup-node@') }), /action identity/);
-  assert.throws(() => projectAction({ signedHeadText: actionBefore }), /exactly one signed SHA pin/);
+  assert.throws(() => projectAction({ signedHeadText: actionBefore }), /signed SHA pin line updates/);
   assert.throws(() => projectAction({ currentMainText: actionBefore.replace('a'.repeat(40), 'c'.repeat(40)) }), /refuse conflict/);
   assert.throws(() => projectAction({ currentMainText: actionAccepted.replace('echo separately-accepted', 'echo\raccepted') }), /requires exact UTF-8 LF/);
 });
@@ -297,9 +297,12 @@ test('Actions recovery independently creates, deduplicates, qualifies, merges an
   assert.equal((await run(f)).state, 'verified');
   assert.equal(f.source.state, 'closed');
 });
-test('Actions fallback preserves trusted source, refuses control-plane workflow and modified recovery PR', async () => {
-  const staleControl = actionsFixture({ filePath: '.github/workflows/security.yml' });
-  await assert.rejects(() => run(staleControl), /not one eligible signed dependency-only pin/);
+test('Actions fallback preserves trusted source, refuses workflow logic changes and modified recovery PR', async () => {
+  const staleControl = actionsFixture({
+    filePath: '.github/workflows/security.yml',
+    sourceText: actionSigned.replace('echo original', 'echo injected'),
+  });
+  await assert.rejects(() => run(staleControl), /exact pinned-action/);
   const wrongSource = actionsFixture({ files: [{ filename: actionPath, status: 'modified', sha: 'c'.repeat(40) }] });
   await assert.rejects(() => run(wrongSource), /blob identity/);
   const untouched = actionsFixture({ mainText: actionSigned });
@@ -555,4 +558,100 @@ test('interrupted retry checkpoint survives later wake and only replays after le
   assert.equal(later.retry, 'eligible-gates-dispatched');
   assert.equal(f.state.retryComments.length, 2);
   assert.equal(f.source.state, 'open');
+});
+
+
+const groupPath = '.github/workflows/security.yml';
+const groupBefore = [
+  'name: security',
+  'permissions:',
+  '  contents: read',
+  'jobs:',
+  '  codeql:',
+  '    steps:',
+  '      - uses: github/codeql-action/init@' + 'a'.repeat(40) + ' # v4.39.5',
+  '      - run: echo exact-security-gate',
+  '      - uses: github/codeql-action/analyze@' + 'a'.repeat(40) + ' # v4.39.5',
+  '',
+].join('\n');
+const groupSigned = groupBefore.replaceAll('@' + 'a'.repeat(40) + ' # v4.39.5', '@' + 'b'.repeat(40) + ' # v4.39.6');
+const groupAccepted = groupBefore.replace('echo exact-security-gate', 'echo accepted-security-gate');
+const groupMetadata = ['init', 'analyze'].map((name) => ({
+  name: 'github/codeql-action/' + name,
+  version: '4.39.6',
+  updateType: 'version-update:semver-patch',
+}));
+const groupProjection = (overrides = {}) => projectSignedActionsDelta({
+  workflowPath: groupPath, sourceBaseText: groupBefore, signedHeadText: groupSigned,
+  currentMainText: groupAccepted, signedMetadata: groupMetadata,
+  manualReviewPaths: config.manualReviewPaths, ...overrides,
+});
+function groupedFixture() {
+  return fixture({
+    ecosystem: 'github-actions', filePath: groupPath,
+    mainText: groupAccepted, sourceText: groupSigned, sourceBaseText: groupBefore,
+    metadataEntries: groupMetadata,
+  });
+}
+
+test('grouped CodeQL pins in security workflow preserve all accepted control-plane bytes', () => {
+  const result = groupProjection();
+  assert.equal(result.state, 'projected');
+  assert.equal(result.indices.length, 2);
+  assert.equal(result.content, groupSigned.replace('echo exact-security-gate', 'echo accepted-security-gate'));
+  assert.equal(groupProjection({ currentMainText: result.content }).state, 'already-accepted');
+  const partial = groupAccepted.replace('@' + 'a'.repeat(40) + ' # v4.39.5', '@' + 'b'.repeat(40) + ' # v4.39.6');
+  assert.equal(groupProjection({ currentMainText: partial }).content, result.content);
+});
+
+test('grouped projection refuses metadata omissions, extras, duplicates, mismatched versions and conflicts', () => {
+  assert.throws(() => groupProjection({ signedMetadata: groupMetadata.slice(0, 1) }), /identity\/version/);
+  assert.throws(() => groupProjection({ signedMetadata: [...groupMetadata, ...groupMetadata] }), /unique signed/);
+  assert.throws(() => groupProjection({ signedMetadata: [...groupMetadata, ...actionMetadata] }), /unrepresented/);
+  assert.throws(() => groupProjection({
+    signedMetadata: groupMetadata.map((item) => ({ ...item, version: '4.39.7' })),
+  }), /identity\/version/);
+  assert.throws(() => groupProjection({
+    currentMainText: groupAccepted.replace('a'.repeat(40), 'c'.repeat(40)),
+  }), /refuse conflict/);
+});
+
+test('grouped security recovery rejects scripts, permissions, indentation, major and downgrade changes', () => {
+  for (const signedHeadText of [
+    groupSigned.replace('contents: read', 'contents: write'),
+    groupSigned.replace('echo exact-security-gate', 'echo injected'),
+    groupSigned.replace('      - uses:', '    - uses:'),
+  ]) assert.throws(() => groupProjection({ signedHeadText }), /exact pinned-action/);
+  for (const version of ['3.39.6', '5.39.6', '4.39.4']) {
+    assert.throws(() => groupProjection({
+      signedHeadText: groupSigned.replaceAll('v4.39.6', 'v' + version),
+      signedMetadata: groupMetadata.map((item) => ({ ...item, version })),
+    }), /ineligible/);
+  }
+});
+
+test('grouped security lifecycle qualifies, owner-approves, merges, and closes source only after exact-main proof', async () => {
+  const f = groupedFixture();
+  assert.equal((await run(f)).state, 'recovery-pr-created');
+  assert.equal((await run(f)).state, 'qualifying');
+  assert.equal(f.state.prs.length, 1);
+  f.state.status = 'passed';
+  assert.equal((await run(f)).state, 'merged-awaiting-verification');
+  assert.equal(f.source.state, 'open');
+  assert.equal(f.state.reviews.length, 1);
+  assert.equal((await run(f)).state, 'merged-awaiting-verification');
+  f.state.status = 'verified';
+  assert.equal((await run(f)).state, 'verified');
+  assert.equal(f.source.state, 'closed');
+});
+
+test('old native leases do not instantly expire newly published recovery qualification', async () => {
+  const f = groupedFixture();
+  f.state.comments = [command('rebase', mainSha, '2026-11-15T02:00:00Z'), command('recreate', mainSha, '2026-11-15T02:40:00Z')];
+  assert.equal((await run(f)).state, 'recovery-pr-created');
+  assert.equal((await run(f)).state, 'qualifying');
+  f.state.prs[0].created_at = '2026-11-16T02:00:00Z';
+  await assert.rejects(() => run(f), /qualification deadline expired/);
+  f.state.prs[0].created_at = '2100-01-01T00:00:00Z';
+  await assert.rejects(() => run(f), /publication timestamp is invalid/);
 });

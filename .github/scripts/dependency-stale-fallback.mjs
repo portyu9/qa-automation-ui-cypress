@@ -377,14 +377,13 @@ export async function runStaleDockerFallback({ api, ownerApi, assessment, config
     && WORKFLOW_PATH.test(filePath || '')
     && typeof actionsPolicy?.workflowPrefix === 'string'
     && filePath.startsWith(actionsPolicy.workflowPrefix)
-    && actionsPolicy.extensions?.some((extension) => filePath.endsWith(extension))
-    && !config.manualReviewPaths.includes(filePath);
+    && actionsPolicy.extensions?.some((extension) => filePath.endsWith(extension));
   if (current.pull.state !== 'open' || current.pull.head?.sha !== head
       || current.provenance.reasons.join('|') !== 'PR is not rebased directly on the current base branch head'
       || !current.metadataAssessment.eligible
       || current.files.length !== 1 || current.files[0].status !== 'modified'
       || (!isDocker && !isActions)) {
-    fail('source changed, is untrusted, or is not one eligible signed dependency-only pin');
+    fail('source changed, is untrusted, or is not one eligible signed dependency-only file');
   }
   const sourceBase = current.provenance.commit?.parents?.[0]?.sha;
   if (!SHA.test(sourceBase || '') || !SHA.test(head)) fail('unverifiable signed source ancestry');
@@ -519,7 +518,12 @@ export async function runStaleDockerFallback({ api, ownerApi, assessment, config
   }
   const quality = await helpers.qualificationForHead(api, pr, config);
   if (!quality.allSuccess) {
-    if (now.getTime() - lease.recreateAt > config.nativeRefreshEscalationMinutes * 8 * 60000) fail('recovery PR exact-head qualification deadline expired');
+    // A stalled native command may be days old when a controller repair first
+    // publishes recovery. Its expired lease authorizes entry, not the new PR's
+    // qualification deadline. Use canonical publication time instead.
+    const publishedAt = exactTime(pr.created_at, now);
+    if (publishedAt === null) fail('recovery PR publication timestamp is invalid');
+    if (now.getTime() - publishedAt > config.nativeRefreshEscalationMinutes * 8 * 60000) fail('recovery PR exact-head qualification deadline expired');
     return { state: 'qualifying', number: pr.number, quality };
   }
   if (!allowMerge) return { state: 'qualified-awaiting-merge-permission', number: pr.number };

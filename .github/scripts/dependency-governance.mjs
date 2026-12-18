@@ -330,10 +330,11 @@ export function validateDockerSemanticChange(baseText, headText, metadata, allow
 }
 
 /**
- * Reconcile exactly ONE GitHub Actions SHA pin from a canonical signed
- * Dependabot commit onto the currently accepted workflow. No YAML rewrite:
- * every unrelated byte, action identity, and already-accepted pin survives.
- * The caller verifies all GitHub source/file/commit identities separately.
+ * Project a complete signed Actions pin group onto one accepted workflow.
+ * Security/control-plane workflows are not exempted from validation: only
+ * immutable SHA and version annotation substitutions are admissible. Every
+ * other byte, including indentation, permissions, triggers and scripts, stays
+ * exactly as accepted on main. The caller proves commit and blob identities.
  */
 export function projectSignedActionsDelta({
   sourceBaseText,
@@ -345,11 +346,13 @@ export function projectSignedActionsDelta({
 }) {
   if (typeof workflowPath !== 'string'
     || !/^\.github\/workflows\/[A-Za-z0-9._-]+\.ya?ml$/.test(workflowPath)
-    || !Array.isArray(manualReviewPaths) || manualReviewPaths.includes(workflowPath)) {
-    throw new Error('Actions fallback excludes control-plane and unreviewed workflow paths');
+    || !Array.isArray(manualReviewPaths)) {
+    throw new Error('Actions fallback excludes non-workflow and unreviewed paths');
   }
-  if (!Array.isArray(signedMetadata) || signedMetadata.length !== 1) {
-    throw new Error('Actions fallback requires exactly one canonical signed update metadata record');
+  if (!Array.isArray(signedMetadata) || signedMetadata.length === 0
+    || signedMetadata.some((item) => typeof item?.name !== 'string' || !item.name)
+    || new Set(signedMetadata.map((item) => item.name)).size !== signedMetadata.length) {
+    throw new Error('Actions fallback requires unique signed update metadata records');
   }
   const texts = [sourceBaseText, signedHeadText, currentMainText];
   if (texts.some((text) => typeof text !== 'string' || text.includes('\r') || text.includes('\0'))) {
@@ -362,15 +365,32 @@ export function projectSignedActionsDelta({
     throw new Error('Actions workflow line structure changed; refuse unsafe projection');
   }
   const indices = source.flatMap((value, index) => (value === signed[index] ? [] : [index]));
-  if (indices.length !== 1) {
-    throw new Error('Actions fallback requires exactly one signed SHA pin line update');
+  if (indices.length === 0) throw new Error('Actions fallback requires signed SHA pin line updates');
+  const metadataByName = new Map(signedMetadata.map((item) => [item.name, item]));
+  const covered = new Set();
+  // Normalization is only for proving the unchanged syntax around both pins;
+  // publication uses exact source bytes, never a YAML serializer or this mask.
+  const syntax = (line) => line
+    .replace(/@(?:[a-f0-9]{40}|[a-f0-9]{64})(?=\s+#)/i, '@<sha>')
+    .replace(/(#\s*v?)\d+(?:\.\d+){0,2}(\s*)$/, '$1<version>$2');
+  for (const index of indices) {
+    const before = parseActionUseLine(source[index]);
+    const after = parseActionUseLine(signed[index]);
+    if (!before || !after || before.action !== after.action || before.sha === after.sha
+      || syntax(source[index]) !== syntax(signed[index])) {
+      throw new Error('Signed Actions source must change only exact pinned-action lines, preserving action identity and syntax');
+    }
+    const record = metadataByName.get(after.action);
+    const version = parseSemverLike(record?.version);
+    if (!record || !version
+      || !['major', 'minor', 'patch'].slice(0, after.version.precision)
+        .every((part) => after.version[part] === version[part])) {
+      throw new Error('Signed action identity/version does not match the complete update metadata');
+    }
+    covered.add(after.action);
   }
-  const index = indices[0];
-  const before = parseActionUseLine(source[index]);
-  const after = parseActionUseLine(signed[index]);
-  if (!before || !after || before.action !== after.action || before.sha === after.sha
-    || signedMetadata[0].name !== after.action) {
-    throw new Error('Signed Actions source must update one SHA-pinned allowlisted action identity');
+  if (covered.size !== metadataByName.size) {
+    throw new Error('Signed Actions metadata contains an unrepresented group member');
   }
   const sourceProof = validateActionsSemanticChange(
     [workflowPath], { [workflowPath]: sourceBaseText },
@@ -379,14 +399,19 @@ export function projectSignedActionsDelta({
   if (!sourceProof.eligible) {
     throw new Error('Signed Actions update is ineligible: ' + sourceProof.reasons.join('; '));
   }
-  if (live[index] === signed[index]) {
-    return { state: 'already-accepted', content: currentMainText, index, changes: sourceProof.changes };
-  }
-  if (live[index] !== source[index]) {
-    throw new Error('Accepted main already changed the same GitHub Actions pin; refuse conflict');
-  }
   const revised = live.slice();
-  revised[index] = signed[index];
+  let pending = 0;
+  for (const index of indices) {
+    if (live[index] === signed[index]) continue;
+    if (live[index] !== source[index]) {
+      throw new Error('Accepted main already changed the same GitHub Actions pin; refuse conflict');
+    }
+    revised[index] = signed[index];
+    pending += 1;
+  }
+  if (pending === 0) {
+    return { state: 'already-accepted', content: currentMainText, index: indices[0], indices, changes: sourceProof.changes };
+  }
   const content = revised.join('\n');
   const proof = validateActionsSemanticChange(
     [workflowPath], { [workflowPath]: currentMainText },
@@ -395,7 +420,7 @@ export function projectSignedActionsDelta({
   if (!proof.eligible) {
     throw new Error('Projected Actions update is ineligible: ' + proof.reasons.join('; '));
   }
-  return { state: 'projected', content, index, changes: proof.changes };
+  return { state: 'projected', content, index: indices[0], indices, changes: proof.changes };
 }
 
 function parseActionUseLine(line) {
@@ -1220,6 +1245,13 @@ async function processPull(api, ownerApi, number, config, { allowMerge, includeQ
   return { skipped: false, assessment: finalAssessment, merged: mergeAttempt.merged };
 }
 
+// Recovery PR checks must wake the signed source, not stop at a non-bot PR.
+// A trusted workflow completion sweeps canonical candidates; every candidate
+// still undergoes its own immutable provenance, lease and qualification gates.
+export function shouldSweepDependabot(eventName) {
+  return ['schedule', 'push', 'workflow_run'].includes(eventName);
+}
+
 async function main() {
   const config = loadConfig();
   if (process.argv.includes('--validate-config')) {
@@ -1235,7 +1267,7 @@ async function main() {
     : null;
   const allowMerge = process.env.ALLOW_MERGE === 'true';
 
-  if (eventName === 'schedule' || eventName === 'push') {
+  if (shouldSweepDependabot(eventName)) {
     const ownerReadiness = await verifyScheduledOwnerReadiness({ eventName, ownerApi, config });
     const listDependabotPulls = async () => {
       const pulls = await api.paginate('/pulls?state=open');
