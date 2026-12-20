@@ -9,6 +9,9 @@ on:
       - '.github/dependency-governance.json'
       - '.github/dependency-recovery.json'
       - '.github/scripts/dependency-governance.mjs'
+      - '.github/scripts/dependency-native-ci-wake.mjs'
+      - '.github/scripts/dependency-native-ci-wake.selfcheck.mjs'
+      - '.github/scripts/dependency-native-ci-wake-integration.selfcheck.mjs'
       - '.github/scripts/dependency-governance.selfcheck.mjs'
       - '.github/scripts/dependency-governance-dataflow.selfcheck.mjs'
       - '.github/scripts/dependency-recovery-policy.mjs'
@@ -91,7 +94,9 @@ jobs:
             .github/scripts/dependency-governance.selfcheck.mjs \
             .github/scripts/dependency-governance-dataflow.selfcheck.mjs \
             .github/scripts/dependency-recovery-policy.selfcheck.mjs \
-            .github/scripts/dependency-stale-fallback.selfcheck.mjs
+            .github/scripts/dependency-stale-fallback.selfcheck.mjs \
+            .github/scripts/dependency-native-ci-wake.selfcheck.mjs \
+            .github/scripts/dependency-native-ci-wake-integration.selfcheck.mjs
           python3 -m py_compile \
             .github/scripts/validate_codeql_sarif.py \
             .github/scripts/validate_codeql_sarif_selfcheck.py \
