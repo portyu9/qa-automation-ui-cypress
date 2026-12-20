@@ -233,3 +233,13 @@ The executable scanner guard is manual-review protected and runs before required
 The existing governance and Autofix mutex groups retain noncanceling execution and preserve up to 100 pending runs with `queue: max`. A later no-op therefore cannot silently replace an earlier waiting wake. Bounded capacity, scheduled reconciliation and fresh authorization are separate controls; queued work does not itself grant mutation or merge permission.
 
 Native Dependency Review remains independently unavailable where GitHub refuses the authenticated comparison. Repository-wide scanners and empty bot queues are not equivalent to restored native coverage; the administrative exception stays explicit.
+
+## Absent native Dependabot validation
+
+A canonical, semantically eligible native Dependabot proposal may exist without any native PR workflow run. After a two-minute startup grace, accepted-main governance can issue one owner-authenticated close/reopen wake for that exact signed head and original parent. It does not change the source branch or manufacture a check, review, approval or merge result. Any failed, active, cancelled, unknown or partial qualification blocks this wake; ordinary exact-head qualification remains mandatory.
+
+A unique, unedited owner intent and native close/reopen events bind the handoff. Fresh assessment and branch proof run before mutation. Trusted sweeps can restore an interrupted close only when that exact owner intent and bounded closure event match; a manual, foreign, repeated or later closure remains closed. An accepted-main advance can permit reopening the original signed proposal, but its stale-base provenance still prevents merging until normal native refresh and new qualification succeed.
+
+There is no unbounded close/reopen loop. A completed wake with no validation after ten minutes becomes an explicit controller failure. An expired unused intent cannot authorize an arbitrary later close. Closed-proposal discovery is bounded to recent updated native subjects and the existing pagination ceiling, and unrelated historical or human closures are not changed.
+
+The module and its regression tests are manual-review protected and exercised in read-only PR governance tests. Existing recovery-PR owner handoffs, signed-source refresh, semantic review, independent approval and post-merge proof are preserved separately.

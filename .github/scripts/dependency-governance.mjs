@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import governanceConfig from '../dependency-governance.json' with { type: 'json' };
 import { runStaleDockerFallback, reportStaleRecoveryIncident, reconcileMergedActionsIncidents } from './dependency-stale-fallback.mjs';
+import { reconcileNativeCiWake, reconcileClosedNativeCiWakes } from './dependency-native-ci-wake.mjs';
 
 const DEP_SECTIONS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
 const PAGE_SIZE = 100;
@@ -1238,6 +1239,11 @@ async function processPull(api, ownerApi, number, config, { allowMerge, includeQ
   if (['verified', 'already-accepted'].includes(fallbackResult?.state)) {
     return { skipped: false, assessment, merged: fallbackResult.state === 'verified', fallbackResult };
   }
+  const nativeWake = await reconcileNativeCiWake({
+    api, ownerApi, assessment, config,
+    allowMutations: allowMerge && config.automergeEnabled === true,
+    helpers: { assessPull, verifyOwnerIdentity },
+  });
   const mergeAttempt = await maybeMerge(api, ownerApi, assessment, config, allowMerge);
   const finalAssessment = mergeAttempt.refreshed || assessment;
   const body = renderComment({ assessment: finalAssessment, config, merged: mergeAttempt.merged, mergeDeferred: mergeAttempt.mergeDeferred === true, dispatches: mergeAttempt.dispatches || [] })
@@ -1245,13 +1251,15 @@ async function processPull(api, ownerApi, number, config, { allowMerge, includeQ
       ? '\n\n### Independent Actions recovery\n\nState: **' + fallbackResult.state + '**. '
         + (fallbackResult.number ? 'Recovery PR #' + fallbackResult.number + '. ' : '')
         + 'Exact-head qualification, owner approval and accepted-main proof remain required.\n'
-      : '');
+      : '')
+    + '\n\n### Native PR validation wake\n\nState: **' + nativeWake.state
+    + '**. Wake delivery is not qualification, review or merge authority.\n';
   await upsertComment(api, number, config.statusCommentMarker, body);
   const failedDispatches = (mergeAttempt.dispatches || []).filter((item) => item.state !== 'requested');
   if (mergeAttempt.merged && failedDispatches.length) {
     throw new Error(`Merge succeeded but ${failedDispatches.length} post-merge workflow dispatch(es) failed: ${failedDispatches.map((item) => `${item.workflow}: ${item.error}`).join('; ')}`);
   }
-  return { skipped: false, assessment: finalAssessment, merged: mergeAttempt.merged };
+  return { skipped: false, assessment: finalAssessment, merged: mergeAttempt.merged, nativeWake };
 }
 
 // Recovery PR checks must wake the signed source, not stop at a non-bot PR.
@@ -1284,6 +1292,13 @@ async function main() {
       api, config, allowMutations: allowMerge && config.automergeEnabled === true,
       helpers: { validateCanonicalDependabotCommit, validateSignedMetadata, projectSignedActionsDelta },
     });
+    // Closed native PRs are considered only for a proven interrupted owner
+    // close/reopen handoff. Deliberate or unrelated closures remain closed.
+    const nativeWakeRecovery = await reconcileClosedNativeCiWakes({
+      api, ownerApi, config,
+      allowMutations: allowMerge && config.automergeEnabled === true,
+      helpers: { assessPull, verifyOwnerIdentity },
+    });
     const listDependabotPulls = async () => {
       const pulls = await api.paginate('/pulls?state=open');
       return pulls.filter(
@@ -1301,9 +1316,10 @@ async function main() {
       failed: reconciliation.failures,
       ownerReadiness,
       recoveryIncidents,
+      nativeWakeRecovery,
     }, null, 2));
-    if (reconciliation.failures.length || recoveryIncidents.failures.length) {
-      throw new Error(`dependency governance failed for ${reconciliation.failures.length} PR attempt(s) and ${recoveryIncidents.failures.length} recovery incident(s)`);
+    if (reconciliation.failures.length || recoveryIncidents.failures.length || nativeWakeRecovery.failures.length) {
+      throw new Error(`dependency governance failed for ${reconciliation.failures.length} PR attempt(s) and ${recoveryIncidents.failures.length} recovery incident(s), and ${nativeWakeRecovery.failures.length} native wake incident(s)`);
     }
     return;
   }
