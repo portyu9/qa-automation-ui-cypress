@@ -20,6 +20,7 @@ permissions:
 concurrency:
   group: codeql-autofix-${{ github.repository }}
   cancel-in-progress: false
+  queue: max
 
 env:
   AUTOFIX_CONTROLLER_REPOSITORY: portyu9/qa-automation-mobile-appium

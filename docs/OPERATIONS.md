@@ -223,3 +223,13 @@ Automation proposes a change; deterministic evidence and release-impact review d
 - [`../CONTRIBUTING.md`](../CONTRIBUTING.md) — change-quality expectations.
 
 A strong Cypress framework makes the failing boundary obvious: runtime configuration, fixture lifecycle, command/network/state orchestration, navigation, browser compatibility, runtime compatibility, selector/readiness, application behavior, security, or explicit environment integration.
+
+## Scanner discovery and pending reconciliation
+
+Native Actions version discovery runs at 09:00 America/New_York every calendar day, including weekends. The ordinary three-day stabilization cooldown is retained except for `github/codeql-action/*`. Existing immutable scanner pins, npm schedule, reviewed install scripts, signed-source recovery, independent owner approval and full exact-head qualification remain authoritative.
+
+The executable scanner guard is manual-review protected and runs before required security analysis and within read-only governance self-tests. It rejects obsolete/mutable/mismatched scanner versions, hidden or duplicate configuration authority, disabled/redirected updates, broad cooldown exemptions and weekday-only discovery. Future immutable versions above the security floor remain eligible for normal qualification.
+
+The existing governance and Autofix mutex groups retain noncanceling execution and preserve up to 100 pending runs with `queue: max`. A later no-op therefore cannot silently replace an earlier waiting wake. Bounded capacity, scheduled reconciliation and fresh authorization are separate controls; queued work does not itself grant mutation or merge permission.
+
+Native Dependency Review remains independently unavailable where GitHub refuses the authenticated comparison. Repository-wide scanners and empty bot queues are not equivalent to restored native coverage; the administrative exception stays explicit.
