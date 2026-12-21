@@ -38,24 +38,3 @@ updates:
     commit-message:
       prefix: "deps"
       include: "scope"
-
-  # Temporary isolated acceptance target; never changes production npm discovery.
-  - package-ecosystem: npm
-    directory: "/"
-    target-branch: "verification/native-ci-wake-20261221"
-    schedule:
-      interval: daily
-    open-pull-requests-limit: 1
-    rebase-strategy: auto
-    allow:
-      - dependency-name: "cypress"
-    ignore:
-      - dependency-name: "cypress"
-        versions: [">16.6.0"]
-    groups:
-      native-wake-acceptance:
-        patterns: ["cypress"]
-        update-types: ["minor", "patch"]
-    commit-message:
-      prefix: "deps"
-      include: "scope"

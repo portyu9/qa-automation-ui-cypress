@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "kind": "isolated-native-ci-wake-live-acceptance",
+  "repository": "portyu9/qa-automation-ui-cypress",
+  "productionMainSha": "4feb0fc4006ea144c78f045de0fdf361c6f71144",
+  "unchangedWakeModuleBlob": "237eb2d2454e62c405d229adda332a559e04c80c",
+  "isolatedBaseBranch": "verification/native-ci-wake-20261221",
+  "fixtureSha": "8e707b7bf0adfa5b3696062e43fd8b35f7a93726",
+  "nativePull": {
+    "number": 100,
+    "head": "a7f44fa2f16d1abf05bd7a064c22b0af9466f499",
+    "ref": "dependabot/npm_and_yarn/verification/native-ci-wake-20261221/native-wake-acceptance-8cde5b5806"
+  },
+  "wakeResult": {
+    "state": "native-owner-wake-requested",
+    "head": "a7f44fa2f16d1abf05bd7a064c22b0af9466f499"
+  },
+  "ownerWake": {
+    "intentId": 7916001819,
+    "closedEventId": 40131203459,
+    "reopenedEventId": 40131211161,
+    "intentAt": "2026-12-21T14:47:20Z",
+    "closedAt": "2026-12-21T14:47:24Z",
+    "reopenedAt": "2026-12-21T14:47:27Z"
+  },
+  "ownerReviewIds": [
+    6442476145
+  ],
+  "candidateQualification": [
+    {
+      "workflow": "ci",
+      "file": "ci.yml",
+      "gate": "ci-gate",
+      "runId": 50826072038,
+      "state": "success"
+    },
+    {
+      "workflow": "extended",
+      "file": "extended.yml",
+      "gate": "extended-gate",
+      "runId": 50826071535,
+      "state": "success"
+    },
+    {
+      "workflow": "security",
+      "file": "security.yml",
+      "gate": "security-gate",
+      "runId": 50826071880,
+      "state": "success"
+    },
+    {
+      "workflow": "docs",
+      "file": "docs.yml",
+      "gate": "readme-contract",
+      "runId": 50826071856,
+      "state": "success"
+    }
+  ],
+  "canaryMergeSha": "f819d4196112c2204d2e79c3a4fa4a10c61f3451",
+  "postMerge": [
+    {
+      "workflow": "ci",
+      "runId": 50826578840,
+      "gateJobId": 156863183743,
+      "headSha": "f819d4196112c2204d2e79c3a4fa4a10c61f3451"
+    },
+    {
+      "workflow": "extended",
+      "runId": 50826586641,
+      "gateJobId": 156863356149,
+      "headSha": "f819d4196112c2204d2e79c3a4fa4a10c61f3451"
+    },
+    {
+      "workflow": "security",
+      "runId": 50826592752,
+      "gateJobId": 156864147421,
+      "headSha": "f819d4196112c2204d2e79c3a4fa4a10c61f3451"
+    },
+    {
+      "workflow": "docs",
+      "runId": 50826599367,
+      "gateJobId": 156862714598,
+      "headSha": "f819d4196112c2204d2e79c3a4fa4a10c61f3451"
+    }
+  ],
+  "claim": "The unchanged production wake executed against a real signed Dependabot subject on an isolated branch; no production missing-CI incident or production dependency downgrade is claimed."
+}
