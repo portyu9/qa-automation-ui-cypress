@@ -1,13 +1,45 @@
-# Isolated native CI wake acceptance
+# Native CI wake: completed isolated live acceptance
 
-This temporary acceptance exercise addresses issue #96 without waiting for an accidental production outage. It does not claim that a missing-CI incident recurred on main.
+Issue: [#96](https://github.com/portyu9/qa-automation-ui-cypress/issues/96).
+Observed: 2026-12-21 UTC.
+Result: the unchanged production close/reopen fallback completed a real signed native update cycle on an explicitly isolated target.
 
-A never-to-main fixture branch contains the previously accepted Cypress 16.5.1 package and lock. Only that isolated branch's four complete qualification workflows are restricted to the reopened PR event. Production main retains Cypress 16.6.0 and its normal opened/synchronized/reopened validation. No run, check, review, signature or existing result is deleted or fabricated.
+## Exact scope
 
-The temporary additional Dependabot target creates a genuine signed update to the already accepted 16.6.0. The trusted-main harness imports the unchanged production native wake module, verifies its exact Git blob, and uses the real canonical provenance, semantic assessment, qualification, owner-review and merge helpers. The only helper-source change exports two existing functions; their bodies remain unchanged.
+This was not a mock, native rebase, assistant-issued close/reopen, or claim that an uncontrolled production-main missing-CI incident recurred. Production main retained Cypress 16.6.0 and its ordinary CI triggers throughout.
 
-Every write is restricted to the unique canonical bot subject whose base is the configured isolated branch. The owner identity may issue that subject's intent, close/reopen state transitions and exact-head approval. The workflow token may perform only its qualified exact-head merge into the isolated branch and dispatch its four post-merge workflows. Every mutation rechecks current production main and isolated source identity. Neither identity can mutate main, refs, rulesets, check results or another PR through this harness. Candidate code never runs with owner credentials.
+A separate never-to-main fixture branch restored the previously accepted 16.5.1 manifest/lock and restricted only its four complete qualification workflows to reopened events. Native Dependabot generated the real signed update to already accepted 16.6.0. The production governor correctly refused that non-main base; the separately reviewed trusted-main harness exercised the unchanged production wake and existing provenance, qualification, owner-review and merge helpers.
 
-Positive evidence requires a real unedited owner intent, attributable close and reopen events, the unchanged module's successful wake, all four ordinary PR-event gates, an exact-head owner approval, a GitHub Actions merge into the isolated branch, exact resulting tree/parents and all four post-merge checks. A normal native rebase or initially present validation cannot substitute for this chain. The bounded test emits no success receipt on expiry, ambiguity, failed qualification or timeout. On success it emits one scoped `NATIVE_WAKE_ACCEPTANCE_EVIDENCE` record in the immutable Actions job log. Only reviewed static configuration modules define network subjects; API responses are projected to bounded evidence fields and never written into a local/repository file or executable input.
+The temporary target, configuration, privileged workflow and harness are now removed. The four production discovery/governance source files are restored byte-for-byte to their accepted pre-exercise versions. The original wake implementation and all existing regressions remain unchanged. No long-lived test mutation authority or weakened production gate remains.
 
-The fixture expires on 2026-12-22 at 13:00 UTC. After evidence capture, remove the temporary Dependabot target, privileged acceptance workflow and fixture configuration through a reviewed cleanup PR; retain the test report and explain branch disposition on the closed fixture PR. Do not merge the fixture branch into main. Native Dependency Review service access remains its separately tracked administrative exception.
+## Immutable evidence
+
+- Trusted harness source: `4feb0fc4006ea144c78f045de0fdf361c6f71144`, accepted through [#99](https://github.com/portyu9/qa-automation-ui-cypress/pull/99).
+- Unchanged production wake blob: `237eb2d2454e62c405d229adda332a559e04c80c`.
+- Original isolated fixture: `8e707b7bf0adfa5b3696062e43fd8b35f7a93726`; fixture carrier [#98](https://github.com/portyu9/qa-automation-ui-cypress/pull/98) is closed unmerged.
+- Genuine signed native [#100](https://github.com/portyu9/qa-automation-ui-cypress/pull/100): `a7f44fa2f16d1abf05bd7a064c22b0af9466f499`, parented directly on the fixture. GitHub verifies Dependabot author 49699333 and web-flow commit signature. Only package.json and package-lock.json changed.
+- Initial exact-head qualification inventory: empty.
+- Owner intent [7916001819](https://github.com/portyu9/qa-automation-ui-cypress/pull/100#issuecomment-7916001819): created and last updated at 14:47:20 UTC, bound to exact PR/head/parent.
+- Real owner close event: `40131203459` at 14:47:24 UTC.
+- Real owner reopen event: `40131211161` at 14:47:27 UTC.
+- Both transitions were performed by configured owner portyu9 / 35150859 through the unchanged module, not by this assistant.
+- Exact-head owner approval: [6442476145](https://github.com/portyu9/qa-automation-ui-cypress/pull/100#pullrequestreview-6442476145).
+- Isolated merge: `f819d4196112c2204d2e79c3a4fa4a10c61f3451`, performed by github-actions[bot] / 41898282. Its exact parents are the fixture and signed native head; its tree equals the qualified native source tree.
+- Successful complete exercise: [run 50825436640 / job 156858662596](https://github.com/portyu9/qa-automation-ui-cypress/actions/runs/50825436640/job/156858662596). The log records `native-owner-wake-requested` with all four gates initially missing and emits its positive structured receipt at 14:52:34 UTC.
+
+| Full workflow | Ordinary reopened PR run | Resulting isolated-merge run | Result |
+|---|---|---|---|
+| CI | 50826072038 | 50826578840 | Both successful |
+| Extended browsers/runtime | 50826071535 | 50826586641 | Both successful |
+| Security | 50826071880 | 50826592752 | Both successful |
+| Documentation | 50826071856 | 50826599367 | Both successful |
+
+The adjacent `native-ci-wake-acceptance.json` preserves the exact structured job-log receipt, not a newly inferred result. Actual resulting gate jobs were independently reread after the exercise.
+
+## Preserved boundaries and branch disposition
+
+The source module's grace period, exact signed-subject provenance, owner intent, repeated live identity checks, bounded closed-state recovery, no-replacement-of-present-validation rule, real owner approval and qualification gates were not changed for this test. No failed or missing result was rewritten as success.
+
+The isolated branch's final tree differs from pre-exercise production only in the four deliberately reopened-only workflow triggers; package/lock content converged to production bytes. Its history and original fixture remain preserved in closed #98 and merged #100. It is deletion-safe after the temporary target is removed; it must never merge into main. The reviewed harness history remains available through #99 for audit, but is not left executable on production main.
+
+Native Dependency Review service access remains a separate administrative coverage issue. Successful independent security jobs in this acceptance exercise do not claim restoration of that service.

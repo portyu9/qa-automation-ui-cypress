@@ -70,12 +70,7 @@
     ".github/scripts/validate_scanner_updates.py",
     ".github/scripts/dependency-native-ci-wake.mjs",
     ".github/scripts/dependency-native-ci-wake.selfcheck.mjs",
-    ".github/scripts/dependency-native-ci-wake-integration.selfcheck.mjs",
-    ".github/native-wake-acceptance.json",
-    ".github/scripts/native-wake-acceptance.mjs",
-    ".github/scripts/native-wake-acceptance.selfcheck.mjs",
-    ".github/scripts/native-wake-acceptance-integration.selfcheck.mjs",
-    ".github/workflows/native-wake-acceptance.yml"
+    ".github/scripts/dependency-native-ci-wake-integration.selfcheck.mjs"
   ],
   "ecosystems": {
     "npm": {

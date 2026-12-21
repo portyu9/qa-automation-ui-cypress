@@ -1038,7 +1038,7 @@ export async function requestDependabotRefresh(ownerApi, assessment, config, { o
   return true;
 }
 
-export async function assessPull(api, number, config, { includeQualification = true } = {}) {
+async function assessPull(api, number, config, { includeQualification = true } = {}) {
   const pull = await getPull(api, number);
   const baseSha = await getCurrentBaseSha(api, config.baseBranch);
   let files = [];
@@ -1123,7 +1123,7 @@ export function isExactConcurrentMergeConflict(error, api, number) {
   );
 }
 
-export async function maybeMerge(api, ownerApi, assessment, config, allowMerge) {
+async function maybeMerge(api, ownerApi, assessment, config, allowMerge) {
   const eligible = assessment.provenance.eligible && assessment.metadataAssessment.eligible && assessment.semantic.eligible;
   if (!eligible || !assessment.qualification?.allSuccess || !allowMerge) return { merged: false };
 

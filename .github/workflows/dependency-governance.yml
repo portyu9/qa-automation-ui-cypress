@@ -12,11 +12,6 @@ on:
       - '.github/scripts/dependency-native-ci-wake.mjs'
       - '.github/scripts/dependency-native-ci-wake.selfcheck.mjs'
       - '.github/scripts/dependency-native-ci-wake-integration.selfcheck.mjs'
-      - '.github/native-wake-acceptance.json'
-      - '.github/scripts/native-wake-acceptance.mjs'
-      - '.github/scripts/native-wake-acceptance.selfcheck.mjs'
-      - '.github/scripts/native-wake-acceptance-integration.selfcheck.mjs'
-      - '.github/workflows/native-wake-acceptance.yml'
       - '.github/scripts/dependency-governance.selfcheck.mjs'
       - '.github/scripts/dependency-governance-dataflow.selfcheck.mjs'
       - '.github/scripts/dependency-recovery-policy.mjs'
@@ -101,9 +96,7 @@ jobs:
             .github/scripts/dependency-recovery-policy.selfcheck.mjs \
             .github/scripts/dependency-stale-fallback.selfcheck.mjs \
             .github/scripts/dependency-native-ci-wake.selfcheck.mjs \
-            .github/scripts/dependency-native-ci-wake-integration.selfcheck.mjs \
-            .github/scripts/native-wake-acceptance.selfcheck.mjs \
-            .github/scripts/native-wake-acceptance-integration.selfcheck.mjs
+            .github/scripts/dependency-native-ci-wake-integration.selfcheck.mjs
           python3 -m py_compile \
             .github/scripts/validate_codeql_sarif.py \
             .github/scripts/validate_codeql_sarif_selfcheck.py \
