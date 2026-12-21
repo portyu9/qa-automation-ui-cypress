@@ -40,7 +40,12 @@ test('all temporary authority is protected, watched and tested without PR secret
   assert.ok(live.includes('          ref: main\n'));
   assert.ok(live.includes('          persist-credentials: false'));
   assert.ok(live.indexOf('test "$(git rev-parse HEAD)" = "$TRUSTED_SHA"') < live.indexOf('secrets.DEPENDABOT_OWNER_TOKEN'));
-  assert.ok(live.includes('if-no-files-found: error'));
+  assert.ok(!live.includes('actions/upload-artifact'));
+  const source = read('.github/scripts/native-wake-acceptance.mjs');
+  assert.ok(source.includes("import acceptanceConfig from '../native-wake-acceptance.json' with { type: 'json' }"));
+  assert.ok(source.includes('NATIVE_WAKE_ACCEPTANCE_EVIDENCE='));
+  assert.ok(!source.includes('writeFileSync') && !source.includes('mkdirSync'));
+  assert.ok(!source.includes("JSON.parse(readFileSync"));
 });
 
 test('only one separately scoped npm target is added and production schedules remain', () => {

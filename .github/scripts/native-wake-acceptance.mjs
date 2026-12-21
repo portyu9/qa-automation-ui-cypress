@@ -1,14 +1,14 @@
 /** Temporary live native-Dependabot acceptance harness. Never targets production main. */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import acceptanceConfig from '../native-wake-acceptance.json' with { type: 'json' };
+import governanceConfig from '../dependency-governance.json' with { type: 'json' };
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const SHA = /^[0-9a-f]{40}$/u;
-const CONFIG_PATH = '.github/native-wake-acceptance.json';
 const MODULE_PATH = '.github/scripts/dependency-native-ci-wake.mjs';
-const REPORT_PATH = 'reports/native-wake-acceptance/evidence.json';
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 export function gitBlob(content) {
@@ -251,7 +251,9 @@ export async function runAcceptance({ api, ownerApi, reader, helpers, config, go
           const comments = await reader.paginate(`/issues/${pull.number}/comments`);
           const events = await reader.paginate(`/issues/${pull.number}/events`);
           verifyWakeHistory(pull, comments, events, config, policy);
-          candidateQualification = assessment.qualification.qualifications;
+          candidateQualification = assessment.qualification.qualifications.map(row => ({
+            workflow: row.workflow, file: row.file, gate: row.gate, runId: row.runId, state: row.state,
+          }));
           const result = await helpers.maybeMerge(api, ownerApi, assessment, policy, true);
           if (result.merged) {
             assert.equal(result.dispatches.length, policy.requiredWorkflows.length);
@@ -272,8 +274,9 @@ async function main() {
   assert.equal(process.env.GITHUB_REF, 'refs/heads/main');
   assert.ok(['push', 'workflow_run', 'workflow_dispatch'].includes(process.env.GITHUB_EVENT_NAME));
   assert.match(process.env.GITHUB_SHA || '', SHA);
-  const config = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'));
-  const governance = JSON.parse(readFileSync('.github/dependency-governance.json', 'utf8'));
+  // Reviewed static modules, not arbitrary local file data, define API subjects.
+  const config = structuredClone(acceptanceConfig);
+  const governance = structuredClone(governanceConfig);
   assert.equal(gitBlob(readFileSync(MODULE_PATH)), config.moduleBlob, 'production wake bytes must remain unchanged');
   const helpers = await import('./dependency-governance.mjs');
   const wake = await import('./dependency-native-ci-wake.mjs');
@@ -281,9 +284,9 @@ async function main() {
   const evidence = await runAcceptance({ api: make(process.env.GITHUB_TOKEN), reader: make(process.env.GITHUB_TOKEN),
     ownerApi: make(process.env.DEPENDABOT_OWNER_TOKEN), helpers: { ...helpers, ...wake }, config, governance,
     sourceSha: process.env.GITHUB_SHA });
-  mkdirSync(path.dirname(REPORT_PATH), { recursive: true });
-  writeFileSync(REPORT_PATH, JSON.stringify(evidence, null, 2) + '\n');
-  console.log(JSON.stringify(evidence, null, 2));
+  // Publish a bounded structured receipt to this immutable Actions job log only.
+  // Network responses never become repository/local files or executable input.
+  console.log('NATIVE_WAKE_ACCEPTANCE_EVIDENCE=' + JSON.stringify(evidence));
 }
 
 const invoked = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : null;
