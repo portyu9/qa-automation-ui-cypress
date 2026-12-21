@@ -2,6 +2,7 @@ name: docs
 
 on:
   pull_request:
+    types: [reopened]
   push:
     branches:
       - main
