@@ -2,6 +2,7 @@
 /* global structuredClone, fetch, Buffer, console */
 
 import path from 'node:path';
+import { reconcileAudit } from './npm-audit-repair.mjs';
 import process from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -1283,6 +1284,26 @@ async function main() {
     ? new GitHubApi({ token: ownerToken, repository: process.env.GITHUB_REPOSITORY, maxPaginationPages: config.maxPaginationPages })
     : null;
   const allowMerge = process.env.ALLOW_MERGE === 'true';
+
+  // A failed main audit has no PR number. Reconcile it even when the bot queue is empty.
+  const wake = process.env.WORKFLOW_RUN_HEAD_BRANCH || '';
+  const repairWake = /^security\/npm-audit-[0-9a-f]{40}$/u.test(wake);
+  if (
+    allowMerge &&
+    (eventName === 'schedule' ||
+      (eventName === 'workflow_run' && (wake === 'main' || repairWake)))
+  ) {
+    try {
+      const helpers = { verifyOwnerIdentity };
+      const repair = await reconcileAudit({ api, ownerApi, config, helpers });
+      console.log('Main npm audit recovery:', repair);
+    } catch (error) {
+      // Keep unrelated signed PRs moving, but never report a stalled repair as healthy.
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+    if (eventName === 'workflow_run' && repairWake) return;
+  }
 
   if (shouldSweepDependabot(eventName)) {
     const ownerReadiness = await verifyScheduledOwnerReadiness({ eventName, ownerApi, config });
